@@ -60,7 +60,8 @@ jobs:
           unzip -q "${{ steps.archive.outputs.path }}" \
             -d "$RUNNER_TEMP/classiclient-source"
 
-          MAKEFILE="$(find "$RUNNER_TEMP/classiclient-source" \
+          IOS_MAKEFILE="$(find "$DEST" -type f -path '*/misc/ios/Makefile' -print -quit)"
+          SOURCE_DIR="$(dirname "$(dirname "$(dirname "$IOS_MAKEFILE")")")"
             -mindepth 2 -maxdepth 4 -type f -name Makefile \
             -print -quit)"
 
