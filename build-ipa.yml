@@ -1,0 +1,127 @@
+name: Build ClassiClient iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      zip_path:
+        description: Repository path to the ClassiClient source ZIP
+        required: true
+        default: ClassiClient-iOS-Hacks-Tweaks.zip
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-classiclient-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    name: Unpack and build iOS IPA
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Validate source archive
+        id: archive
+        shell: bash
+        env:
+          ZIP_PATH: ${{ inputs.zip_path }}
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "$ZIP_PATH" ]]; then
+            echo "::error::Source ZIP not found: $ZIP_PATH"
+            echo "Commit the ZIP to the repository or change the workflow input."
+            exit 1
+          fi
+
+          case "$ZIP_PATH" in
+            *.zip) ;;
+            *)
+              echo "::error::zip_path must point to a .zip file"
+              exit 1
+              ;;
+          esac
+
+          echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Unpack source archive
+        id: unpack
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/classiclient-source"
+          unzip -q "${{ steps.archive.outputs.path }}" \
+            -d "$RUNNER_TEMP/classiclient-source"
+
+          MAKEFILE="$(find "$RUNNER_TEMP/classiclient-source" \
+            -mindepth 2 -maxdepth 4 -type f -name Makefile \
+            -print -quit)"
+
+          if [[ -z "$MAKEFILE" ]]; then
+            echo "::error::Could not find the project's top-level Makefile in the ZIP."
+            exit 1
+          fi
+
+          SOURCE_DIR="$(dirname "$MAKEFILE")"
+          if [[ ! -f "$SOURCE_DIR/misc/ios/Makefile" ]]; then
+            echo "::error::The archive does not contain misc/ios/Makefile."
+            exit 1
+          fi
+
+          echo "source_dir=$SOURCE_DIR" >> "$GITHUB_OUTPUT"
+          echo "Using source directory: $SOURCE_DIR"
+
+      - name: Select installed Xcode and iOS SDK
+        id: xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DEVELOPER_DIR="$(xcode-select -p)"
+          XCODE_APP="$(basename "$(dirname "$(dirname "$DEVELOPER_DIR")")")"
+          IOS_SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+
+          echo "XCODE_APP=$XCODE_APP" >> "$GITHUB_ENV"
+          echo "IOS_SDK_VERSION=$IOS_SDK_VERSION" >> "$GITHUB_ENV"
+
+          echo "Selected Xcode: $XCODE_APP"
+          echo "iOS SDK: $IOS_SDK_VERSION"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Build unsigned iOS IPA
+        working-directory: ${{ steps.unpack.outputs.source_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          make ios \
+            XCODE_APP="$XCODE_APP" \
+            IOS_SDK_VERSION="$IOS_SDK_VERSION" \
+            IOS_MIN_VERSION=12.0
+
+          IPA="ClassiCube-iPhoneOS.ipa"
+          if [[ ! -s "$IPA" ]]; then
+            echo "::error::Build finished but $IPA was not created."
+            find . -maxdepth 3 -name '*.ipa' -print
+            exit 1
+          fi
+
+          echo "Built IPA:"
+          ls -lh "$IPA"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClassiClient-iOS-IPA
+          path: ${{ steps.unpack.outputs.source_dir }}/ClassiCube-iPhoneOS.ipa
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
