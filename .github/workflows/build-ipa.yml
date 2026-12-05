@@ -1,3 +1,4 @@
+
 name: Build ClassiClient iOS IPA
 
 on:
@@ -36,14 +37,13 @@ jobs:
 
           if [[ ! -f "$ZIP_PATH" ]]; then
             echo "::error::Source ZIP not found: $ZIP_PATH"
-            echo "Commit the ZIP to the repository or change the workflow input."
             exit 1
           fi
 
           case "$ZIP_PATH" in
             *.zip) ;;
             *)
-              echo "::error::zip_path must point to a .zip file"
+              echo "::error::Expected a .zip archive"
               exit 1
               ;;
           esac
@@ -53,49 +53,51 @@ jobs:
       - name: Unpack source archive
         id: unpack
         shell: bash
+        env:
+          ZIP_PATH: ${{ steps.archive.outputs.path }}
         run: |
           set -euo pipefail
 
-          mkdir -p "$RUNNER_TEMP/classiclient-source"
-          unzip -q "${{ steps.archive.outputs.path }}" \
-            -d "$RUNNER_TEMP/classiclient-source"
+          DEST="$RUNNER_TEMP/classiclient-source"
+          mkdir -p "$DEST"
 
-          IOS_MAKEFILE="$(find "$DEST" -type f -path '*/misc/ios/Makefile' -print -quit)"
-          SOURCE_DIR="$(dirname "$(dirname "$(dirname "$IOS_MAKEFILE")")")"
-            -mindepth 2 -maxdepth 4 -type f -name Makefile \
+          unzip -q "$ZIP_PATH" -d "$DEST"
+
+          IOS_MAKEFILE="$(find "$DEST" \
+            -type f \
+            -path '*/misc/ios/Makefile' \
             -print -quit)"
 
-          if [[ -z "$MAKEFILE" ]]; then
-            echo "::error::Could not find the project's top-level Makefile in the ZIP."
+          if [[ -z "$IOS_MAKEFILE" ]]; then
+            echo "::error::Could not find misc/ios/Makefile"
+            unzip -Z1 "$ZIP_PATH" | head -100 || true
             exit 1
           fi
 
-          SOURCE_DIR="$(dirname "$MAKEFILE")"
-          if [[ ! -f "$SOURCE_DIR/misc/ios/Makefile" ]]; then
-            echo "::error::The archive does not contain misc/ios/Makefile."
+          # misc/ios/Makefile -> repository root
+          SOURCE_DIR="$(dirname "$(dirname "$(dirname "$IOS_MAKEFILE")")")"
+
+          if [[ ! -f "$SOURCE_DIR/Makefile" ]]; then
+            echo "::error::Repository root Makefile missing"
             exit 1
           fi
 
           echo "source_dir=$SOURCE_DIR" >> "$GITHUB_OUTPUT"
-          echo "Using source directory: $SOURCE_DIR"
 
-      - name: Select installed Xcode and iOS SDK
-        id: xcode
+          echo "Source directory: $SOURCE_DIR"
+          echo "iOS Makefile: $IOS_MAKEFILE"
+
+      - name: Select Xcode and iOS SDK
         shell: bash
         run: |
           set -euo pipefail
 
-          DEVELOPER_DIR="$(xcode-select -p)"
-          XCODE_APP="$(basename "$(dirname "$(dirname "$DEVELOPER_DIR")")")"
           IOS_SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
 
-          echo "XCODE_APP=$XCODE_APP" >> "$GITHUB_ENV"
           echo "IOS_SDK_VERSION=$IOS_SDK_VERSION" >> "$GITHUB_ENV"
 
-          echo "Selected Xcode: $XCODE_APP"
-          echo "iOS SDK: $IOS_SDK_VERSION"
           xcodebuild -version
-          xcrun --sdk iphoneos --show-sdk-path
+          echo "iOS SDK: $IOS_SDK_VERSION"
 
       - name: Build unsigned iOS IPA
         working-directory: ${{ steps.unpack.outputs.source_dir }}
@@ -104,18 +106,17 @@ jobs:
           set -euo pipefail
 
           make ios \
-            XCODE_APP="$XCODE_APP" \
-            IOS_SDK_VERSION="$IOS_SDK_VERSION" \
-            IOS_MIN_VERSION=12.0
+            IOS_SDK_VERSION="$IOS_SDK_VERSION"
 
           IPA="ClassiCube-iPhoneOS.ipa"
+
           if [[ ! -s "$IPA" ]]; then
-            echo "::error::Build finished but $IPA was not created."
-            find . -maxdepth 3 -name '*.ipa' -print
+            echo "::error::IPA was not generated"
+            find . -maxdepth 5 -name '*.ipa' -print
             exit 1
           fi
 
-          echo "Built IPA:"
+          echo "IPA successfully generated:"
           ls -lh "$IPA"
 
       - name: Upload IPA artifact
